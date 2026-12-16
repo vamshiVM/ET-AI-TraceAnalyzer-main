@@ -1,0 +1,167 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - 'main'
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-22.04
+    env:
+      ET_AGENTCORE_ECR_REPOSITORY: ${{ vars.ET_AGENTCORE_ECR_REPOSITORY || 'andromeda-runtime' }}
+    permissions:
+      id-token: write   # aws sts:AssumeRoleWithWebIdentity via OIDC
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Validate dispatcher image repository
+        env:
+          ECR_REPO_TRACE_ANALYZER: ${{ vars.ECR_REPO_TRACE_ANALYZER }}
+        run: |
+          if [[ -z "$ECR_REPO_TRACE_ANALYZER" ]]; then
+            echo "::error::ECR_REPO_TRACE_ANALYZER is required; it names the ECR repository for the dispatcher image."
+            exit 1
+          fi
+
+      - name: Validate AgentCore runtime configuration
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' }}
+        env:
+          ET_TRIAGE_AWS_SECRET_ID: ${{ vars.ET_TRIAGE_AWS_SECRET_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ET_TRIAGE_AWS_SECRET_ID" ]]; then
+            echo "::error::ET_TRIAGE_AWS_SECRET_ID is required when AWS_AGENTCORE_ROLE_ARN enables AgentCore deployment."
+            exit 1
+          fi
+
+      - name: AWS OIDC login
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: gha-${{ github.event.repository.name }}-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Mint CodeArtifact token
+        id: codeartifact
+        env:
+          CA_DOMAIN: ${{ vars.CODEARTIFACT_DOMAIN || 'vm-emerging-tech' }}
+          CA_OWNER: ${{ vars.CODEARTIFACT_DOMAIN_OWNER || '061051228043' }}
+          CA_REPO: ${{ vars.CODEARTIFACT_REPOSITORY || 'AI-Emerging-Tech' }}
+        run: |
+          set -euo pipefail
+          # Written to a file (not a step output) so it reaches BuildKit as a secret file.
+          aws codeartifact get-authorization-token \
+            --domain "$CA_DOMAIN" --domain-owner "$CA_OWNER" \
+            --duration-seconds 1800 \
+            --query authorizationToken --output text > "${RUNNER_TEMP}/codeartifact_token"
+          echo "::add-mask::$(cat "${RUNNER_TEMP}/codeartifact_token")"
+          endpoint="$(aws codeartifact get-repository-endpoint \
+            --domain "$CA_DOMAIN" --domain-owner "$CA_OWNER" \
+            --repository "$CA_REPO" --format pypi \
+            --query repositoryEndpoint --output text)"
+          echo "index=${endpoint}simple/" >> "$GITHUB_OUTPUT"
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd
+
+      - name: Setup ARM64 emulation for AgentCore
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' && vars.ET_TRIAGE_AWS_SECRET_ID != '' }}
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        with:
+          platforms: arm64
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+      - name: Show ECR registry URL
+        run: echo "Registry- ${{ steps.login-ecr.outputs.registry }}"
+
+      - name: Set vars
+        run: |
+          if [[ $GITHUB_REF == 'refs/heads/prod' || $GITHUB_REF == 'refs/heads/main' ]]; then
+            echo "prod" > .workspace
+          else
+            echo "demo" > .workspace
+          fi
+
+      - name: Build and push image to ECR
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          target: runtime
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_REPO_TRACE_ANALYZER }}:dispatcher-${{ github.sha }}-${{ github.run_attempt }}
+            ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_REPO_TRACE_ANALYZER }}:latest
+          build-args: |
+            CODEARTIFACT_INDEX=${{ steps.codeartifact.outputs.index }}
+          secret-files: |
+            codeartifact_token=${{ runner.temp }}/codeartifact_token
+
+      - name: Build and push AgentCore runtime image
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' && vars.ET_TRIAGE_AWS_SECRET_ID != '' }}
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          target: managed_runtime
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/${{ env.ET_AGENTCORE_ECR_REPOSITORY }}:trace-triage-${{ github.sha }}-${{ github.run_attempt }}
+          build-args: |
+            CODEARTIFACT_INDEX=${{ steps.codeartifact.outputs.index }}
+          secret-files: |
+            codeartifact_token=${{ runner.temp }}/codeartifact_token
+
+      - name: Setup Python for AgentCore deployment
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' && vars.ET_TRIAGE_AWS_SECRET_ID != '' }}
+        uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c
+        with:
+          python-version: "3.11"
+
+      - name: Install AgentCore deployment client
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' && vars.ET_TRIAGE_AWS_SECRET_ID != '' }}
+        env:
+          CODEARTIFACT_INDEX: ${{ steps.codeartifact.outputs.index }}
+        run: |
+          set -euo pipefail
+          token="$(cat "${RUNNER_TEMP}/codeartifact_token")"
+          PIP_INDEX_URL="https://aws:${token}@${CODEARTIFACT_INDEX#https://}" \
+            python -m pip install "andromeda[runtime-aws]~=1.2.5"
+
+      - name: Read AgentCore network from SSM
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' && vars.ET_TRIAGE_AWS_SECRET_ID != '' }}
+        env:
+          NETWORK_SSM_PREFIX: ${{ vars.AGENTCORE_NETWORK_SSM_PREFIX || '/vamet-prod/agentcore' }}
+        run: |
+          set -euo pipefail
+          subnets="$(aws ssm get-parameter --name "${NETWORK_SSM_PREFIX}/subnets" --query Parameter.Value --output text)"
+          security_groups="$(aws ssm get-parameter --name "${NETWORK_SSM_PREFIX}/security-groups" --query Parameter.Value --output text)"
+          echo "AgentCore VPC subnets: ${subnets}"
+          echo "AgentCore VPC security groups: ${security_groups}"
+          echo "AGENTCORE_SUBNETS=${subnets}" >> "${GITHUB_ENV}"
+          echo "AGENTCORE_SECURITY_GROUPS=${security_groups}" >> "${GITHUB_ENV}"
+
+      - name: Deploy AgentCore runtime version
+        id: deploy-agentcore
+        if: ${{ vars.AWS_AGENTCORE_ROLE_ARN != '' && vars.ET_TRIAGE_AWS_SECRET_ID != '' }}
+        env:
+          AWS_AGENTCORE_ROLE_ARN: ${{ vars.AWS_AGENTCORE_ROLE_ARN }}
+          AWS_AGENTCORE_RUNTIME_ID: ${{ vars.AWS_AGENTCORE_RUNTIME_ID }}
+          ET_TRIAGE_AWS_SECRET_ID: ${{ vars.ET_TRIAGE_AWS_SECRET_ID }}
+          TRIAGE_CONFIG: ${{ vars.TRIAGE_CONFIG }}
+          LAMBDA_API_BASE: ${{ vars.LAMBDA_API_BASE }}
+          LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL }}
+          ET_TRIAGE_RUNTIME_IMAGE_URI: ${{ steps.login-ecr.outputs.registry }}/${{ env.ET_AGENTCORE_ECR_REPOSITORY }}:trace-triage-${{ github.sha }}-${{ github.run_attempt }}
+        run: python -m src.deploy_runtime --provider aws

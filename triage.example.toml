@@ -1,0 +1,99 @@
+schema_version = 5
+
+[scheduler]
+window_minutes = 360
+max_active_projects = 1
+max_workflows_per_project = 4
+
+[durability]
+database_url_env = "TRIAGE_DATABASE_URL"
+
+[agents]
+config_path = "src/config/config.yaml"
+
+[observability]
+otlp_enabled = false
+service_name = "trace-triage"
+
+[observability.andromeda_langfuse]
+enabled = false
+host_env = "LANGFUSE_BASE_URL"
+public_key_env = "LANGFUSE_PUBLIC_KEY"
+secret_key_env = "LANGFUSE_SECRET_KEY"
+
+# Keep only the source blocks used by your deployment. Projects select one by ID.
+[[sources]]
+type = "langfuse"
+instance_id = "langfuse-production"
+host = "https://cloud.langfuse.com"
+project_id = "replace-with-langfuse-project-id"
+public_key_env = "TRIAGE_LANGFUSE_PUBLIC_KEY"
+secret_key_env = "TRIAGE_LANGFUSE_SECRET_KEY"
+environment = "production"
+settling_seconds = 60
+
+[[sources]]
+type = "databricks_otel_v2"
+instance_id = "databricks-production"
+server_hostname = "replace-with-workspace-host"
+http_path = "/sql/1.0/warehouses/replace-me"
+catalog = "telemetry"
+schema_name = "production"
+spans_table = "otel_spans"
+auth_mode = "oauth_m2m"
+client_id_env = "DATABRICKS_CLIENT_ID"
+client_secret_env = "DATABRICKS_CLIENT_SECRET"
+environment = "production"
+
+[[sources]]
+type = "snowflake_event_table"
+instance_id = "snowflake-production"
+connection_name = "telemetry_readonly"
+event_table = "SNOWFLAKE.TELEMETRY.EVENTS_VIEW"
+environment = "production"
+
+[[sources]]
+type = "tempo"
+instance_id = "tempo-production"
+endpoint = "https://tempo.example.com"
+tenant_id = "production"
+error_query = "{ status = error }"
+environment = "production"
+trace_url_template = "https://grafana.example.com/explore?traceId={trace_id}"
+# For Grafana Cloud, configure basic_username and basic_password_env.
+# basic_username = "replace-with-stack-id"
+# basic_password_env = "GRAFANA_CLOUD_TOKEN"
+
+[[sources]]
+type = "langsmith"
+instance_id = "langsmith-production"
+api_url = "https://api.smith.langchain.com"
+project_id = "00000000-0000-0000-0000-000000000001"
+api_key_env = "SOURCE_LANGSMITH_API_KEY"
+workspace_id = "00000000-0000-0000-0000-000000000002"
+environment = "production"
+trace_url_template = "https://smith.langchain.com/o/replace-me/projects/p/replace-me/r/{trace_id}"
+
+[[sources]]
+type = "splunk_platform"
+instance_id = "splunk-production"
+management_url = "https://replace-with-stack.splunkcloud.com:8089"
+token_env = "SOURCE_SPLUNK_TOKEN"
+index = "otel_traces"
+sourcetype = "httpevent"
+environment = "production"
+# Splunk Enterprise commonly uses https://host:8089. Keep TLS verification on;
+# install the enterprise CA rather than setting verify_tls = false.
+
+[[projects]]
+key = "example-project"
+enabled = true
+github_organization = "replace-with-github-organization"
+github_repository = "replace-with-github-repository"
+# Searches happen in the project repository; new triage issues can be written
+# to a separate central repository.
+issue_organization = "replace-with-issue-organization"
+issue_repository = "replace-with-central-issue-repository"
+github_token_env = "GITHUB_TOKEN"
+source_ref = "main"
+trace_source_id = "langfuse-production"

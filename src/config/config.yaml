@@ -1,0 +1,57 @@
+agents:
+  knowledge_base:
+    name: knowledge_base_agent
+    recursion_limit: 200
+    checkpointer: none
+    model: &triage_model
+      name: openai/gpt-6-luna
+      provider: litellm
+      other_args: &triage_model_args
+        api_base: ${LAMBDA_API_BASE}
+        api_key: ${LAMBDA_API_KEY}
+        streaming: false
+        max_tokens: 4096
+    middleware: &triage_middleware
+      enabled: true
+      tool_error_handler: true
+      guardrails:
+        input: true
+        # Model output is validated by pydantic schemas and tool results are our own
+        # JSON; screening them only produced intermittent false-positive blocks.
+        output: false
+        tool: false
+        data_patterns:
+          # Andromeda's default email/ssn/phone patterns match git@ URLs, addresses in
+          # error text and 10-digit timestamps in traces; disabled, cards stay screened.
+          email: ''
+          ssn: ''
+          phone: ''
+          # (?<![.\d]) skips digits after a decimal point: model probabilities such as
+          # 0.4531205728050036 otherwise read as card numbers and blocked the supervisor.
+          credit_card: '(?<![.\d])\b(?!1\d{12}(?!\d))((4\d{3})|(5[0-5]\d{2})|(6\d{3})|(1\d{3})|(3\d{3}))[- ]?(\d{3,4})[- ]?(\d{3,4})[- ]?(\d{3,5})\b'
+        blocked_message: Security policy blocked untrusted triage content.
+
+  github_issue:
+    name: github_issue_agent
+    recursion_limit: 200
+    checkpointer: none
+    model: *triage_model
+    middleware: *triage_middleware
+
+  code_investigator:
+    name: code_investigator_workspace_agent
+    recursion_limit: 200
+    checkpointer: none
+    model:
+      <<: *triage_model
+      other_args:
+        <<: *triage_model_args
+        max_tokens: 16384
+    middleware: *triage_middleware
+
+supervisor:
+  name: supervisor
+  recursion_limit: 200
+  checkpointer: none
+  model: *triage_model
+  middleware: *triage_middleware

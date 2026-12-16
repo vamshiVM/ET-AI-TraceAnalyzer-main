@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master", "dev"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  id-token: write   # required for aws sts:AssumeRoleWithWebIdentity via OIDC
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Setup Python
+        uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c
+        with:
+          python-version: "3.11"
+
+      - name: AWS login (OIDC)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip setuptools
+          # Points pip at the private CodeArtifact index (`andromeda` lives there; pypi.org
+          # is served through the repository's upstream).
+          aws codeartifact login --tool pip \
+            --domain "${{ vars.CODEARTIFACT_DOMAIN || 'vm-emerging-tech' }}" \
+            --domain-owner "${{ vars.CODEARTIFACT_DOMAIN_OWNER || '061051228043' }}" \
+            --repository "${{ vars.CODEARTIFACT_REPOSITORY || 'AI-Emerging-Tech' }}"
+          python -m pip install -r src/requirements.txt
+          python -m pip install pytest
+
+      - name: Run tests
+        run: |
+          python -m pytest -q

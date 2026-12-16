@@ -1,0 +1,74 @@
+# Production triage config baked into the AgentCore image (the job's default on AWS;
+# override with TRIAGE_CONFIG). No secrets: every *_env value names an environment
+# variable that the runtime loads from the Secrets Manager bundle. Local runs keep
+# using the untracked triage.toml at the repo root.
+
+schema_version = 5
+
+[[sources]]
+type = "langfuse"
+instance_id = "cms7eb4by005xad07cvddo1gn"
+host = "https://agentops.valuemomentum.studio"
+project_id = "cms7eb4by005xad07cvddo1gn"
+public_key_env = "GITHUB_AGENT_LANGFUSE_PUBLIC_KEY"
+secret_key_env = "GITHUB_AGENT_LANGFUSE_SECRET_KEY"
+trace_url_template = "https://agentops.valuemomentum.studio/project/cms7eb4by005xad07cvddo1gn/traces/{trace_id}"
+# Spans are exported when they end; long agent spans need time to land before a window is read.
+settling_seconds = 900
+# Skip Langfuse evaluator runs, SDK experiments, and the agent's own eval runs.
+exclude_environments = ["langfuse-llm-as-a-judge", "sdk-experiment", "eval"]
+
+[scheduler]
+window_minutes = 10080
+max_active_projects = 1
+max_workflows_per_project = 4
+
+[durability]
+database_url_env = "TRIAGE_DATABASE_URL"
+
+[observability]
+otlp_enabled = false
+service_name = "trace-triage"
+
+[observability.andromeda_langfuse]
+enabled = true
+host_env = "LANGFUSE_BASE_URL"
+public_key_env = "LANGFUSE_PUBLIC_KEY"
+secret_key_env = "LANGFUSE_SECRET_KEY"
+
+[[projects]]
+key = "github-agent"
+enabled = true
+github_organization = "VM-AI-Emerging-Tech"
+github_repository = "ET-AI-GithubAgent"
+issue_organization = "VM-AI-Emerging-Tech"
+# Issues go to the team's own repo; the run-log heartbeat stays in the shared issues repo.
+issue_repository = "ET-AI-GithubAgent"
+run_log_repository = "ET-TraceAnalyzer-Issues"
+github_token_env = "GITHUB_TOKEN"
+source_ref = "main"
+trace_source_id = "cms7eb4by005xad07cvddo1gn"
+
+[[sources]]
+type = "langfuse"
+instance_id = "cms38ot04001dad07zt6qlqby"
+host = "https://agentops.valuemomentum.studio"
+project_id = "cms38ot04001dad07zt6qlqby"
+public_key_env = "STLC_LANGFUSE_PUBLIC_KEY"
+secret_key_env = "STLC_LANGFUSE_SECRET_KEY"
+trace_url_template = "https://agentops.valuemomentum.studio/project/cms38ot04001dad07zt6qlqby/traces/{trace_id}"
+settling_seconds = 900
+exclude_environments = ["langfuse-llm-as-a-judge", "sdk-experiment", "eval"]
+
+[[projects]]
+key = "stlc"
+enabled = true
+github_organization = "VM-AI-Emerging-Tech"
+github_repository = "ET-AI-STLC"
+issue_organization = "VM-AI-Emerging-Tech"
+# Testing: issues go to the shared issues repo; switch to ET-AI-STLC once the team is ready.
+issue_repository = "ET-TraceAnalyzer-Issues"
+run_log_repository = "ET-TraceAnalyzer-Issues"
+github_token_env = "GITHUB_TOKEN"
+source_ref = "main"
+trace_source_id = "cms38ot04001dad07zt6qlqby"
